@@ -18,6 +18,8 @@ build/output/
 *.o
 *.ko
 *.dtb
+__pycache__/
+*.pyc
 
 # SSH 密钥与敏感凭据（严禁入库）
 .ssh/
