@@ -1,0 +1,5 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.dts text eol=lf
+*.dtsi text eol=lf
+*.its text eol=lf

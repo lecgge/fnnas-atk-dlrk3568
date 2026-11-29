@@ -1,8 +1,22 @@
 # ATK-DLRK3568 × FnNAS —— 让飞牛私有云跑在正点原子 RK3568 上
 
 > 把飞牛私有云 FnNAS 官方 ARM 用户空间，移植到正点原子 ATK-DLRK3568（RK3568B2 / 4GB LPDDR4 / 64GB eMMC）上运行。
+
+> [!IMPORTANT]
+> **2026-11-29 架构升级（推荐路线：`build-618/`）**：现已全面切换为**飞牛官方 ARM64 `6.18.18.c1145-trim` 原生内核 + ATK-DLRK3568 主线 6.18 移植 DTB**。
 >
-> **成品镜像**：`out/fnnas_ATK-DLRK3568_FnNAS-grow_2026.10.17.img`（3.5GB，RKAF 格式，RKDevTool 升级固件页直刷）
+> 此前基于正点原子 6.1.141 内核的路线因缺少飞牛闭源内核补丁 `CONFIG_FS_TRIM_ACL`，导致 SMB 共享为空、文件无法删除、应用中心权限报错、存储卷无法原生挂载等一系列问题。改用官方 ARM64 `6.18.18.c1145-trim` 后，以下能力**全部原生跑通且不再需要任何 `fnstat` / `libfnacl` / `mount` / `zpool` / `vol-mount` 补丁**：
+>
+> - **原生 `CONFIG_FS_TRIM_ACL=y`**：`/vol1` 由官方 `triminitd` 以 `trimacl` 原生挂载，`system.trim_acl` xattr、SMB 共享自动生成（`vfs objects = full_audit shadow_copy2 trim`）、文件删除、应用中心全部正常
+> - **原生驱动全齐**：双千兆网口（裕太微 YT8531 `0x4f51e91b`、`end0`/`end1` 满速千兆）、M.2 PCIe Gen3 x2 NVMe、SATA2、HDMI、RK809 PMIC、PWM 风扇、PCF8563 RTC、ZFS (`zfs-kmod`)、zram (`zstd`)、串口 `ttyS2 @ 1500000`
+> - **安全在线 OTA 更新**：内置 `/etc/kernel/postinst.d/99-atk-fit-sync` 钩子，当系统更新新的 ARM64 `linux-image-*-trim` 时自动重打 external FIT 并回读校验写入 `/dev/disk/by-partlabel/boot`
+> - **三个关键踩坑已固化进脚本**：
+>   1. 必须用 `resource_tool` 从 `resource.img` 剔除旧 6.1 `rk-kernel.dtb`，否则正点原子 next-dev U-Boot 会置位 `GD_FLG_KDTB_READY` 并跳过 FIT `fdt` 节点；
+>   2. `gmac0`/`gmac1` 需将 PHY 复位脚留在父节点 `snps,reset-gpio` 并补齐 `CLK_MAC{0,1}_2TOP` 时钟父节点，确保 `stmmac_mdio_reset()` 在扫描 MDIO 地址 0 前释放复位；
+>   3. `chosen/bootargs` 必须传入完整 36 位 `root=PARTUUID=614e0000-0000-4b53-8000-1d28000054a9` 与 `console=ttyS2,1500000n8`（主线无 `ttyFIQ0`，且不接受截断 PARTUUID）。
+> - 构建流水线见 [`build-618/`](build-618/)（`01-build-dtb.py` → `02-build-boot-fit.sh` → `03-build-rootfs.sh` → `04-pack-and-verify.sh`）；串口抓日志脚本见 [`tools-serial/com3-capture.ps1`](tools-serial/com3-capture.ps1)。注：官方 `6.18.18-trim` 模块树暂不含 SDIO 版 `rtl8852bs` WiFi 驱动，请插千兆网线使用。
+>
+> 下文保留早期 6.1.141 路线与完整逆向踩坑记录作为历史参考。
 
 ---
 

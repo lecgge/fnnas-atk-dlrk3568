@@ -3,14 +3,33 @@
 *.img.gz
 *.part[0-9]
 *.tar
+*.tar.gz
+*.tgz
 *.bin
+*.log
+uart-*.txt
 
-# 构建产物
+# 构建产物与本地备份
 out/
+work/
+fnnas/
+backup-emmc-*/
 build/output/
 *.o
 *.ko
 *.dtb
+
+# SSH 密钥与敏感凭据（严禁入库）
+.ssh/
+*.pem
+*.key
+*_ed25519
+*_ed25519.pub
+*_rsa
+*_rsa.pub
+id_ed25519*
+id_rsa*
+authorized_keys
 
 # 参考镜像（正点原厂，第三方，不入库）
 hdmi_ubuntu26.04.1_update.img
