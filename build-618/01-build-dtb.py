@@ -79,7 +79,8 @@ def add_trim_acceleration(dts: str, donor: str) -> str:
         "/vepu@fdee0000", "/iommu@fdee0800", "/iep@fdef0000", "/iommu@fdef0800",
         "/rkvenc@fdf40000", "/iommu@fdf40f00", "/rkvdec@fdf80200", "/iommu@fdf80800",
         "/npu@fde40000", "/npu-opp-table", "/bus-npu", "/bus-npu-opp-table",
-        "/iommu@fde4b000", "/gpu@fde60000/power-model",
+        "/iommu@fde4b000", "/power-management@fdd90000/power-controller/power-domain@6",
+        "/gpu@fde60000/power-model",
         *(f"{otp}/{cell}" for cell in (
             "mbist-vmin@9", "core-pvtm@2a", "specification-serial-number@7",
             "remark-spec-serial-number@56", "npu-opp-info@42",
@@ -109,7 +110,7 @@ def add_trim_acceleration(dts: str, donor: str) -> str:
     # The selected IOMMUs use zero arguments. Other selected references are bare phandles.
     strides = {"clocks": 2, "assigned-clocks": 2, "resets": 2, "power-domains": 2,
                "iommus": 1, "nvmem-cells": 1, "operating-points-v2": 1,
-               "rockchip,srv": 1, "rockchip,sram": 1}
+               "pm_qos": 1, "rockchip,srv": 1, "rockchip,sram": 1}
 
     def remap(line):
         match = re.fullmatch(r"(\t+)([\w,#-]+) = <([0-9a-fx ]+)>;", line)
@@ -444,6 +445,10 @@ def main():
     assert subprocess.check_output(
         ["fdtget", "-t", "u", str(out_dtb), "/gpu@fde60000", "downdifferential"], text=True
     ).strip() == "10"
+    assert subprocess.check_output(
+        ["fdtget", "-t", "u", str(out_dtb), "/power-management@fdd90000/power-controller/power-domain@6", "reg"],
+        text=True,
+    ).strip() == "6"
     for removed in ("video-codec@fdea0400", "video-codec@fdee0000", "rga@fdeb0000"):
         assert f"\t{removed} {{" not in check, f"Conflicting mainline node still present: {removed}"
     print("ATK board and acceleration DTB checks passed")
