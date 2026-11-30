@@ -9,7 +9,9 @@
 >
 > - **原生 `CONFIG_FS_TRIM_ACL=y`**：`/vol1` 由官方 `triminitd` 以 `trimacl` 原生挂载，`system.trim_acl` xattr、SMB 共享自动生成（`vfs objects = full_audit shadow_copy2 trim`）、文件删除、应用中心全部正常
 > - **原生驱动全齐**：双千兆网口（裕太微 YT8531 `0x4f51e91b`、`end0`/`end1` 满速千兆）、M.2 PCIe Gen3 x2 NVMe、SATA2、HDMI、RK809 PMIC、PWM 风扇、PCF8563 RTC、ZFS (`zfs-kmod`)、zram (`zstd`)、串口 `ttyS2 @ 1500000`
+> - **RK3568 硬件加速齐备**：DTB 已补齐飞牛官方 RK3568 硬件加速节点（MPP / VPU / RKVDEC / RKVENC / JPEGD / IEP / RGA2 / RKNPU + 对应 IOMMU v2 + `vdd_npu` 供电 + Mali GPU `power-model` 温控调频），网页端「视频硬件转码」与「AI 推理加速」开关可正常启用（注：AI 推理加速需在应用中心安装或补齐 RKNN 用户态运行库 `librknnrt.so`）
 > - **安全在线 OTA 更新**：内置 `/etc/kernel/postinst.d/99-atk-fit-sync` 钩子，当系统更新新的 ARM64 `linux-image-*-trim` 时自动重打 external FIT 并回读校验写入 `/dev/disk/by-partlabel/boot`
+> - **可选首启恢复旧 Basic 存储卷**：如重刷系统盘但需自动接管旧 NVMe 上的 fnOS Basic Btrfs 卷，可在构建前于本地放置 `work/atk-recovery-volume.conf`（单行 `<id> <mapper名> <Btrfs UUID>`，已由 `.gitignore` 忽略），或通过 `ATK_RECOVERY_VOLUME_FILE` 指定；未配置时默认构建通用干净镜像
 > - **三个关键踩坑已固化进脚本**：
 >   1. 必须用 `resource_tool` 从 `resource.img` 剔除旧 6.1 `rk-kernel.dtb`，否则正点原子 next-dev U-Boot 会置位 `GD_FLG_KDTB_READY` 并跳过 FIT `fdt` 节点；
 >   2. `gmac0`/`gmac1` 需将 PHY 复位脚留在父节点 `snps,reset-gpio` 并补齐 `CLK_MAC{0,1}_2TOP` 时钟父节点，确保 `stmmac_mdio_reset()` 在扫描 MDIO 地址 0 前释放复位；

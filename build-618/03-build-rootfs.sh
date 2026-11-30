@@ -5,12 +5,28 @@
 # Removes all obsolete 6.1 workarounds (libfnacl, fnstat, mount/umount/zpool/zfs/mdadm shims, vol-mount mknod hack).
 set -e
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
+# One line containing the old volume ID, /dev/mapper name (without its path), and Btrfs UUID.
+# The workspace-local manifest is ignored by Git. An empty override builds a generic image.
+RECOVERY_VOLUME_FILE="${ATK_RECOVERY_VOLUME_FILE-$ROOT_DIR/work/atk-recovery-volume.conf}"
+if [ -n "$RECOVERY_VOLUME_FILE" ]; then
+    if [ -f "$RECOVERY_VOLUME_FILE" ]; then
+        bash "$SCRIPT_DIR/fnnas-recover-volume.sh" --validate "$RECOVERY_VOLUME_FILE"
+    elif [ "${ATK_RECOVERY_VOLUME_FILE+x}" ]; then
+        echo "Missing recovery volume manifest: $RECOVERY_VOLUME_FILE" >&2
+        exit 1
+    else
+        RECOVERY_VOLUME_FILE=
+    fi
+fi
+
 R66S_IMG="${R66S_IMG:-/root/atk-work/fnnas/fnnas-arm64/fnos_Mainland-PE_arm_1.2.0701_fastrhino-r66s_2882.img}"
 # Optional: pass SSH_PUBKEY_FILE=/path/to/key.pub to pre-install a root SSH public key.
 SSH_PUBKEY_FILE="${SSH_PUBKEY_FILE:-}"
 ATK_DTB="${ATK_DTB:-/root/atk-work/dtb618/rk3568-alientek-dlrk3568.dtb}"
-ATK_RES="${ATK_RES:-/root/atk-work/atk-build/resource-618.img}"
-BLD=/root/atk-work/atk-build
+BLD="${ATK_BUILD_DIR:-/root/atk-work/atk-build}"
+ATK_RES="${ATK_RES:-$BLD/resource-618.img}"
 IMG=$BLD/rootfs-618-ext4.img
 SLOT=3577741312
 W=/tmp/rfs618
@@ -160,10 +176,10 @@ mkdir -p "$D/etc/modules-load.d"
 cat > "$D/etc/modules-load.d/atk-rk3568.conf" <<'EOF'
 dwmac_rk
 EOF
+printf '%s\n' raid1 > "$D/etc/modules-load.d/atk-raid1.conf"
 
-# Remove x86-only msr and RK3588-only rga3 so systemd-modules-load is green
+# Remove x86-only msr. fnOS loads the RK3568 RGA2 through the rga3 module.
 [ -f "$D/etc/modules" ] && sed -i 's/^msr$/#msr/' "$D/etc/modules"
-[ -f "$D/etc/modules-load.d/trim-rk_vcodec.conf" ] && sed -i 's/^rga3$/#rga3/' "$D/etc/modules-load.d/trim-rk_vcodec.conf"
 
 # Fix nmbd Type=forking (nmbd -D forks, default Type=notify fails with protocol)
 mkdir -p "$D/etc/systemd/system/nmbd.service.d"
@@ -441,6 +457,30 @@ HOOK
     echo "  + installed /etc/kernel/postinst.d/99-atk-fit-sync + /etc/fnnas-atk/{dtb,resource}"
 fi
 
+if [ -n "$RECOVERY_VOLUME_FILE" ]; then
+    echo "==== Install first-boot fnOS volume recovery ===="
+    install -d "$D/etc/fnnas-atk" "$D/usr/local/sbin" \
+        "$D/etc/systemd/system/trim_init.service.wants"
+    install -m 0600 "$RECOVERY_VOLUME_FILE" "$D/etc/fnnas-atk/recovery-volume.conf"
+    install -m 0755 "$SCRIPT_DIR/fnnas-recover-volume.sh" "$D/usr/local/sbin/fnnas-recover-volume.sh"
+    cat > "$D/etc/systemd/system/fnnas-recover-volume.service" <<'EOF'
+[Unit]
+Description=Recover the configured fnOS storage volume
+Wants=postgresql@15-main.service
+After=systemd-modules-load.service systemd-udev-trigger.service systemd-udev-settle.service postgresql@15-main.service
+Before=trim_init.service
+ConditionPathExists=/etc/fnnas-atk/recovery-volume.conf
+ConditionPathExists=!/var/lib/fnnas-atk/storage-recovered
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60s
+ExecStart=/usr/local/sbin/fnnas-recover-volume.sh
+EOF
+    ln -s ../fnnas-recover-volume.service \
+        "$D/etc/systemd/system/trim_init.service.wants/fnnas-recover-volume.service"
+fi
+
 echo "==== 7. Build journaled ext4 rootfs-618-ext4.img ($SLOT bytes) ===="
 rm -f "$IMG"
 truncate -s "$SLOT" "$IMG"
@@ -472,5 +512,12 @@ for p in sbin/init usr/trim/bin usr/bin/dockerd usr/bin/containerd \
         echo "  MISS $p"
     fi
 done
+grep -Fx raid1 "$W/chk/etc/modules-load.d/atk-raid1.conf"
+if [ -n "$RECOVERY_VOLUME_FILE" ]; then
+    cmp "$RECOVERY_VOLUME_FILE" "$W/chk/etc/fnnas-atk/recovery-volume.conf"
+    cmp "$SCRIPT_DIR/fnnas-recover-volume.sh" "$W/chk/usr/local/sbin/fnnas-recover-volume.sh"
+    test -f "$W/chk/etc/systemd/system/trim_init.service.wants/fnnas-recover-volume.service"
+    echo "  OK  verified the recovery manifest, script and boot dependency"
+fi
 umount "$W/chk"
 echo "DONE: $IMG ($(stat -c%s "$IMG") bytes)"

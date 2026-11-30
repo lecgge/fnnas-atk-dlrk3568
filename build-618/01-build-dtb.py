@@ -2,21 +2,17 @@
 """
 Generate a mainline 6.18.18-trim compatible DTB for Alientek ATK-DLRK3568
 starting from the official 6.18 rk3568-evb1-v10.dtb (same base schematic).
-
-Env overrides:
-  SRC_DTB  (default: /root/atk-work/dtb618/rk3568-evb1-v10.dtb)
-  OUT_DTS  (default: /root/atk-work/dtb618/rk3568-alientek-dlrk3568.dts)
-  OUT_DTB  (default: /root/atk-work/dtb618/rk3568-alientek-dlrk3568.dtb)
 """
-import os
+import argparse
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-SRC_DTB = Path(os.environ.get("SRC_DTB", "/root/atk-work/dtb618/rk3568-evb1-v10.dtb"))
-OUT_DTS = Path(os.environ.get("OUT_DTS", "/root/atk-work/dtb618/rk3568-alientek-dlrk3568.dts"))
-OUT_DTB = Path(os.environ.get("OUT_DTB", "/root/atk-work/dtb618/rk3568-alientek-dlrk3568.dtb"))
+SRC_DTB = Path("/root/atk-work/dtb618/rk3568-evb1-v10.dtb")
+MEDIA_DTB = SRC_DTB.with_name("rk3568-fastrhino-r66s.dtb")
+OUT_DTS = Path("/root/atk-work/dtb618/rk3568-alientek-dlrk3568.dts")
+OUT_DTB = Path("/root/atk-work/dtb618/rk3568-alientek-dlrk3568.dtb")
 
 
 def replace_node_body(txt: str, node_header_regex: str, transform_fn):
@@ -47,10 +43,138 @@ def replace_node_body(txt: str, node_header_regex: str, transform_fn):
     return "\n".join(out) + "\n"
 
 
+def index_nodes(lines):
+    """Index the node spans and direct phandle properties of dtc output."""
+    nodes = {}
+    handles = {}
+    stack = []
+    for i, line in enumerate(lines):
+        if match := re.fullmatch(r"\t*([\w,.+@/-]+) \{", line):
+            stack.append((match[1], i))
+        elif re.fullmatch(r"\t*};", line):
+            name, start = stack.pop()
+            path = "/" + "/".join([*(part for part, _ in stack[1:]), name]) if stack else "/"
+            nodes[path] = (start, i)
+        elif match := re.fullmatch(r"\t*phandle = <(0x[0-9a-f]+)>;", line):
+            path = "/" + "/".join(name for name, _ in stack[1:])
+            handles[path] = int(match[1], 16)
+    return nodes, handles
+
+
+def add_trim_acceleration(dts: str, donor: str) -> str:
+    """Use the matching fnOS RK3568 accelerator bindings with ATK providers."""
+    board = dts.splitlines()
+    source = donor.splitlines()
+    nodes, handles = index_nodes(board)
+    donor_nodes, donor_handles = index_nodes(source)
+    donor_paths = {value: path for path, value in donor_handles.items()}
+    next_handle = max(handles.values()) + 1
+    replacements = {}
+    insertions = {}
+    otp = "/efuse@fe38c000/nvmem-layout"
+
+    paths = [
+        "/sram@fdcc0000", "/mpp-srv", "/vdpu@fdea0400", "/iommu@fdea0800",
+        "/rk_rga@fdeb0000", "/jpegd@fded0000", "/iommu@fded0480",
+        "/vepu@fdee0000", "/iommu@fdee0800", "/iep@fdef0000", "/iommu@fdef0800",
+        "/rkvenc@fdf40000", "/iommu@fdf40f00", "/rkvdec@fdf80200", "/iommu@fdf80800",
+        "/npu@fde40000", "/npu-opp-table", "/bus-npu", "/bus-npu-opp-table",
+        "/iommu@fde4b000", "/gpu@fde60000/power-model",
+        *(f"{otp}/{cell}" for cell in (
+            "mbist-vmin@9", "core-pvtm@2a", "specification-serial-number@7",
+            "remark-spec-serial-number@56", "npu-opp-info@42",
+        )),
+    ]
+
+    def board_handle(path):
+        nonlocal next_handle
+        if path not in handles:
+            handles[path] = next_handle
+            next_handle += 1
+            in_import = any(path == node or path.startswith(node + "/") for node in paths)
+            if not in_import:
+                start, _ = nodes[path]
+                indent = "\t" * (path.count("/") + 1)
+                props = [f"{indent}phandle = <{handles[path]:#x}>;"]
+                if path.endswith("/DCDC_REG4"):
+                    # Match the ATK SDK's vdd_npu startup configuration.
+                    props.extend(f"{indent}{prop};" for prop in (
+                        "regulator-always-on", "regulator-boot-on",
+                        "regulator-init-microvolt = <0xdbba0>",
+                    ))
+                insertions.setdefault(start + 1, []).extend(props)
+        return handles[path]
+
+    # Provider specifiers use one argument for clocks, resets and power domains.
+    # The selected IOMMUs use zero arguments. Other selected references are bare phandles.
+    strides = {"clocks": 2, "assigned-clocks": 2, "resets": 2, "power-domains": 2,
+               "iommus": 1, "nvmem-cells": 1, "operating-points-v2": 1,
+               "rockchip,srv": 1, "rockchip,sram": 1}
+
+    def remap(line):
+        match = re.fullmatch(r"(\t+)([\w,#-]+) = <([0-9a-fx ]+)>;", line)
+        if not match:
+            return line
+        indent, prop, raw = match.groups()
+        cells = raw.split()
+        stride = strides.get(prop, 1 if prop == "phandle" or prop.endswith("-supply") else None)
+        if stride is None:
+            return line
+        if len(cells) % stride:
+            raise ValueError(f"Invalid {prop} specifier: {raw}")
+        for i in range(0, len(cells), stride):
+            cells[i] = f"{board_handle(donor_paths[int(cells[i], 0)]):#x}"
+        return f"{indent}{prop} = <{' '.join(cells)}>;"
+
+    for path in paths:
+        start, end = donor_nodes[path]
+        block = [remap(line) for line in source[start:end + 1]]
+        if path in nodes:
+            start, end = nodes[path]
+            replacements[start] = (end + 1, block)
+        else:
+            parent = path.rsplit("/", 1)[0] or "/"
+            insertions.setdefault(nodes[parent][1], []).extend(["", *block])
+
+    # Bring over fnOS GPU devfreq tuning thresholds alongside /gpu@fde60000/power-model.
+    if "/gpu@fde60000" in nodes and "/gpu@fde60000" in donor_nodes:
+        gpu_start, gpu_end = nodes["/gpu@fde60000"]
+        gpu_body = "\n".join(board[gpu_start:gpu_end + 1])
+        d_start, d_end = donor_nodes["/gpu@fde60000"]
+        gpu_props = []
+        for line in source[d_start + 1:d_end]:
+            if re.fullmatch(r"\t\t(?:upthreshold|downdifferential) = <[^>]+>;", line):
+                prop_name = line.strip().split(" ", 1)[0]
+                if f"{prop_name} =" not in gpu_body:
+                    gpu_props.append(line)
+        if gpu_props:
+            insertions.setdefault(gpu_end, [])
+            insertions[gpu_end] = gpu_props + insertions[gpu_end]
+
+    # These mainline nodes cover the same hardware registers as the fnOS drivers.
+    for path in ("/video-codec@fdea0400", "/video-codec@fdee0000", "/rga@fdeb0000"):
+        if path in handles:
+            raise ValueError(f"Cannot replace a board node with a phandle: {path}")
+        start, end = nodes[path]
+        replacements[start] = (end + 1, [])
+
+    for start in sorted(replacements.keys() | insertions.keys(), reverse=True):
+        end, block = replacements.get(start, (start, []))
+        board[start:end] = insertions.get(start, []) + block
+    return "\n".join(board) + "\n"
+
+
 def main():
-    assert SRC_DTB.exists(), f"Missing {SRC_DTB}"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-dtb", type=Path, default=SRC_DTB)
+    parser.add_argument("--media-dtb", type=Path, default=MEDIA_DTB)
+    parser.add_argument("--output-dir", type=Path, default=OUT_DTB.parent)
+    args = parser.parse_args()
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    out_dts = args.output_dir / OUT_DTS.name
+    out_dtb = args.output_dir / OUT_DTB.name
     dts = subprocess.check_output(
-        ["dtc", "-I", "dtb", "-O", "dts", str(SRC_DTB)], stderr=subprocess.DEVNULL
+        ["dtc", "-I", "dtb", "-O", "dts", str(args.base_dtb)], stderr=subprocess.DEVNULL
     ).decode("utf-8")
 
     # Sanity check: verify phandle assumptions from rk3568-evb1-v10.dtb
@@ -268,19 +392,25 @@ def main():
     assert dts.rstrip().endswith("};")
     dts = dts.rstrip()[:-2] + extra_nodes
 
-    OUT_DTS.write_text(dts, encoding="utf-8")
-    print(f"Wrote {OUT_DTS} ({OUT_DTS.stat().st_size} bytes)")
+    donor = subprocess.check_output(
+        ["dtc", "-I", "dtb", "-O", "dts", str(args.media_dtb)], stderr=subprocess.DEVNULL
+    ).decode("utf-8")
+    dts = add_trim_acceleration(dts, donor)
+    out_dts.write_text(dts, encoding="utf-8")
+    print(f"Wrote {out_dts} ({out_dts.stat().st_size} bytes)")
 
-    cmd = ["dtc", "-I", "dts", "-O", "dtb", "-o", str(OUT_DTB), str(OUT_DTS)]
+    # Compile with dtc
+    cmd = ["dtc", "-I", "dts", "-O", "dtb", "-o", str(out_dtb), str(out_dts)]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.stderr:
         print("dtc stderr:", p.stderr[:1000])
     if p.returncode != 0:
         sys.exit(p.returncode)
-    print(f"Compiled {OUT_DTB} ({OUT_DTB.stat().st_size} bytes)")
+    print(f"Compiled {out_dtb} ({out_dtb.stat().st_size} bytes)")
 
+    # Round-trip verify
     check = subprocess.check_output(
-        ["dtc", "-I", "dtb", "-O", "dts", str(OUT_DTB)], stderr=subprocess.DEVNULL
+        ["dtc", "-I", "dtb", "-O", "dts", str(out_dtb)], stderr=subprocess.DEVNULL
     ).decode("utf-8")
     for needle in [
         'model = "Alientek ATK-DLRK3568 Board";',
@@ -302,7 +432,21 @@ def main():
         'compatible = "pwm-fan";',
     ]:
         assert needle in check, f"Verification failed: missing {needle!r}"
-    print("ALL 17 DTB ROUND-TRIP ASSERTIONS PASSED!")
+    for node in ("mpp-srv", "rk_rga@fdeb0000", "rkvdec@fdf80200", "rkvenc@fdf40000", "npu@fde40000", "bus-npu"):
+        status = subprocess.check_output(["fdtget", str(out_dtb), f"/{node}", "status"], text=True)
+        assert status.strip() == "okay", f"Accelerator disabled: {node}"
+    assert subprocess.check_output(
+        ["fdtget", "-t", "s", str(out_dtb), "/gpu@fde60000/power-model", "compatible"], text=True
+    ).strip() == "simple-power-model"
+    assert subprocess.check_output(
+        ["fdtget", "-t", "u", str(out_dtb), "/gpu@fde60000", "upthreshold"], text=True
+    ).strip() == "40"
+    assert subprocess.check_output(
+        ["fdtget", "-t", "u", str(out_dtb), "/gpu@fde60000", "downdifferential"], text=True
+    ).strip() == "10"
+    for removed in ("video-codec@fdea0400", "video-codec@fdee0000", "rga@fdeb0000"):
+        assert f"\t{removed} {{" not in check, f"Conflicting mainline node still present: {removed}"
+    print("ATK board and acceleration DTB checks passed")
 
 
 if __name__ == "__main__":
