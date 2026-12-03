@@ -58,6 +58,8 @@ echo "  Unpacked size: $(du -sh "$D" | awk '{print $1}')"
 echo "  Kernel modules: $(ls "$D/lib/modules")"
 
 echo "==== 2. Prune non-essential bloat to fit 3.33 GiB ext4 slot comfortably ===="
+# Keep usr/include, usr/lib/gcc, gcc-12, and binutils intact: fnOS ai_manager
+# (Photos face/AI model installer) compiles psutil from source using gcc + Python.h.
 cut_path() {
     if [ -e "$D/$1" ]; then
         rm -rf "${D:?}/$1"
@@ -92,22 +94,8 @@ for p in \
     usr/share/doc \
     usr/share/man \
     usr/share/info \
-    usr/include \
     var/cache \
     var/lib/apt/lists \
-    usr/lib/gcc \
-    usr/bin/aarch64-linux-gnu-gcc-12 \
-    usr/bin/aarch64-linux-gnu-cpp-12 \
-    usr/bin/aarch64-linux-gnu-ld \
-    usr/bin/aarch64-linux-gnu-ld.bfd \
-    usr/bin/aarch64-linux-gnu-as \
-    usr/bin/aarch64-linux-gnu-objcopy \
-    usr/bin/aarch64-linux-gnu-objdump \
-    usr/bin/aarch64-linux-gnu-readelf \
-    usr/bin/aarch64-linux-gnu-strip \
-    usr/bin/aarch64-linux-gnu-ar \
-    usr/bin/aarch64-linux-gnu-nm \
-    usr/bin/aarch64-linux-gnu-ranlib \
     usr/share/pocketsphinx \
     usr/share/vim \
     usr/share/emacs \
@@ -305,7 +293,9 @@ if OUT=$("$REAL" "$@" 2>/dev/null) && [ $? -eq 0 ]; then
 fi
 
 JSON=no
-for a in "$@"; do [ "$a" = "--json" ] && JSON=yes; done
+for a in "$@"; do
+    case "$a" in -j|--json|--json=*) JSON=yes ;; esac
+done
 if [ "$JSON" = yes ]; then
     cat <<JSONEOF
 {
